@@ -17,3 +17,5 @@ clap.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
+tokio-rustls = "0.26"
+webpki-roots = "0.26"

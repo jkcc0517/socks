@@ -1,9 +1,14 @@
+use std::sync::Arc;
+
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use log::info;
 use socks_client::{ClientConfig, Socks5Datagram, Socks5Listener, Socks5Stream, TargetAddr};
 use socks_server::{ServerConfig, Socks5Server, UserPassAuth};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::{ClientConfig as RustlsClientConfig, RootCertStore};
+use tokio_rustls::TlsConnector;
 
 #[derive(Parser, Debug)]
 #[command(name = "socks", version, about = "Modular SOCKS5 server & client CLI")]
@@ -40,11 +45,11 @@ enum Commands {
         #[arg(long)]
         password: Option<String>,
     },
-    /// Send a simple HTTP/1.1 GET request through a SOCKS5 proxy
+    /// Send an HTTP/1.1 GET request (http:// or https://) through a SOCKS5 proxy
     Curl {
         #[arg(long, default_value = "127.0.0.1:1080")]
         proxy: String,
-        /// HTTP URL (e.g. http://example.com/)
+        /// HTTP or HTTPS URL (e.g. https://example.com/)
         url: String,
         #[arg(long)]
         username: Option<String>,
@@ -151,29 +156,52 @@ async fn main() -> Result<()> {
             username,
             password,
         } => {
-            let stripped = url
-                .strip_prefix("http://")
-                .ok_or_else(|| anyhow!("only http:// URLs are supported in this minimal curl"))?;
+            let (is_https, stripped) = if let Some(rest) = url.strip_prefix("https://") {
+                (true, rest)
+            } else if let Some(rest) = url.strip_prefix("http://") {
+                (false, rest)
+            } else {
+                return Err(anyhow!("URL must start with http:// or https://"));
+            };
+
             let (authority, path) = match stripped.split_once('/') {
                 Some((a, p)) => (a, format!("/{p}")),
                 None => (stripped, "/".to_string()),
             };
+            let default_port = if is_https { 443 } else { 80 };
             let (host, port) = match authority.rsplit_once(':') {
                 Some((h, p)) => (h, p.parse::<u16>()?),
-                None => (authority, 80),
+                None => (authority, default_port),
             };
 
             let cfg = build_client_config(username, password);
-            let mut stream = Socks5Stream::connect_with_config(&proxy, (host, port), &cfg).await?;
+            let stream = Socks5Stream::connect_with_config(&proxy, (host, port), &cfg).await?;
 
             let req = format!(
                 "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: socks-cli\r\nConnection: close\r\n\r\n"
             );
-            stream.write_all(req.as_bytes()).await?;
-            stream.flush().await?;
 
             let mut resp = Vec::new();
-            stream.read_to_end(&mut resp).await?;
+            if is_https {
+                let mut root_store = RootCertStore::empty();
+                root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                let tls_cfg = RustlsClientConfig::builder()
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth();
+                let connector = TlsConnector::from(Arc::new(tls_cfg));
+                let server_name = ServerName::try_from(host.to_string())
+                    .map_err(|_| anyhow!("invalid TLS server name: {host}"))?;
+                let mut tls_stream = connector.connect(server_name, stream).await?;
+                tls_stream.write_all(req.as_bytes()).await?;
+                tls_stream.flush().await?;
+                tls_stream.read_to_end(&mut resp).await?;
+            } else {
+                let mut stream = stream;
+                stream.write_all(req.as_bytes()).await?;
+                stream.flush().await?;
+                stream.read_to_end(&mut resp).await?;
+            }
+
             print!("{}", String::from_utf8_lossy(&resp));
         }
         Commands::Udp {
