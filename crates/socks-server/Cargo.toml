@@ -1,0 +1,12 @@
+[package]
+name = "socks-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+socks-proto.workspace = true
+tokio = { version = "1.0", features = ["io-util", "net", "rt", "sync", "time"] }
+thiserror.workspace = true
+async-trait.workspace = true
+log.workspace = true

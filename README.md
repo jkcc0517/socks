@@ -1,167 +1,138 @@
-# ⚠ Resource Management Warning
-This project has known limitations in resource management and error handling.
-Specifically, connection errors and timeouts are not properly handled, which may lead to unexpected behavior or resource exhaustion.
-It is not recommended for use in production environments. Please use with caution and monitor execution closely.
+# socks — Modular SOCKS5 Workspace in Rust
 
-# SOCKS5 Proxy Server
+A modular, async SOCKS5 (RFC 1928 & RFC 1929) implementation in Rust built on Tokio, split into reusable protocol, client, server, and CLI crates.
 
-A lightweight and fast SOCKS5 proxy server implementation in Rust.
+> **Note:** The modular Cargo workspace on this branch was developed with AI assistance. The original hand-written single-crate prototype is preserved on the `legacy` branch.
+
+## Workspace Structure
+
+```text
+crates/
+├── socks-proto   # Shared SOCKS5 protocol types, async framing, and error definitions
+├── socks-client  # Reusable SOCKS5 client library (TCP Connect, TCP Bind, UDP Associate)
+├── socks-server  # Reusable SOCKS5 server library with pluggable auth & graceful shutdown
+└── socks-cli     # Command-line tool (`socks`) for running the server and client modes
+```
 
 ## Features
 
-- Only SOCKS5 protocol support
-- TCP connection support
-- UDP associate support(Testing)
-- IPv4 and IPv6(Testing) support
-- ~~Domain name resolution~~
-- Command-line interface
+- **SOCKS5 Protocol (RFC 1928)**
+  - TCP `CONNECT` (`0x01`)
+  - TCP `BIND` (`0x02`)
+  - `UDP ASSOCIATE` (`0x03`)
+  - IPv4, IPv6, and Domain Name resolution
+- **Authentication (RFC 1929)**
+  - `NoAuth` (`0x00`)
+  - `Username/Password` (`0x02`)
+  - Extensible `Authenticator` trait for custom/private methods (`0x80..=0xFE`)
+- **Resource & Error Management**
+  - Typed `ProtocolError` / `ClientError` / `ServerError` (no panics on malformed packets)
+  - Configurable handshake & connect timeouts
+  - Graceful server shutdown via `ServerHandle`
+  - End-to-end integration tests covering all three modes
 
-## Installation
+## Building & Testing
 
 ### Prerequisites
 
-- Rust 1.70.0 or higher
-- Cargo (Rust's package manager)
+- Rust 1.70+ & Cargo
 
-### Building from source
-
-```bash
-# Clone the repository
-git clone https://github.com/yourusername/socks
-cd socks
-
-# Build the project
-cargo build --release
-
-# The binary will be available at target/release/socks
-```
-
-## Usage
-
-You can run the SOCKS5 proxy server using the following command:
+### Build
 
 ```bash
-cargo run -- [OPTIONS]
+cargo build --workspace --release
 ```
 
-Or if you're using the compiled binary:
+### Run Tests
 
 ```bash
-./target/release/socks [OPTIONS]
+cargo test --workspace
 ```
 
-### Command Line Options
+## CLI Usage (`socks-cli`)
 
-| Option | Description | Default Value |
-|--------|-------------|---------------|
-| `--host` | Host address to bind | 127.0.0.1 |
-| `--port` | Port number to listen on | 1080 |
-| `-v, --verbose` | Enable verbose logging | false |
-| `--help` | Display help information | - |
-| `--version` | Display version information | - |
-
-### Examples
-
-1. Run with default settings (localhost:1080):
-```bash
-cargo run
-```
-
-2. Bind to a specific IP and port:
-```bash
-cargo run -- --host 0.0.0.0 --port 1081
-```
-
-3. Enable verbose logging:
-```bash
-cargo run -- --verbose
-```
-
-4. Show help information:
-```bash
-cargo run -- --help
-```
-
-## Environment Variables
-
-The following environment variables can be used to configure the server:
-
-- `RUST_LOG`: Set logging level (error, warn, info, debug, trace)
-  - This will be overridden by the `--verbose` flag if specified
-
-## Client Configuration
-
-### Using with curl
+### 1. Start the SOCKS5 Server
 
 ```bash
-curl --socks5 127.0.0.1:1080 https://example.com
+# Default: 127.0.0.1:1080 (NoAuth)
+cargo run -p socks-cli -- server
+
+# Custom host/port with verbose logging
+cargo run -p socks-cli -- server --host 0.0.0.0 --port 1080 -v
+
+# With Username/Password authentication
+cargo run -p socks-cli -- server --host 127.0.0.1 --port 1080 --username alice --password secret
 ```
 
-### Using with Firefox
-
-1. Open Firefox Settings
-2. Search for "proxy"
-3. Click "Settings..." in the Network Settings section
-4. Select "Manual proxy configuration"
-5. Enter SOCKS Host: 127.0.0.1
-6. Enter Port: 1080
-7. Select SOCKS v5
-8. Click "OK"
-
-## Development
-
-### Running Tests
+### 2. TCP Connect (`connect` & `curl`)
 
 ```bash
-cargo test
+# Minimal HTTP GET through the SOCKS5 proxy
+cargo run -p socks-cli -- curl --proxy 127.0.0.1:1080 http://example.com/
+
+# Interactive TCP stream (stdin/stdout)
+cargo run -p socks-cli -- connect --proxy 127.0.0.1:1080 example.com:80
 ```
 
-### Running with Different Log Levels
+You can also use standard `curl`:
 
 ```bash
-# Error level only
-RUST_LOG=error cargo run
-
-# Debug level
-RUST_LOG=debug cargo run
-
-# Or use the verbose flag
-cargo run -- --verbose
+curl --socks5-hostname 127.0.0.1:1080 https://example.com
 ```
 
-## Contributing
+### 3. UDP Associate (`udp`)
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+```bash
+# Terminal 1: start a local UDP echo target
+python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",9000)); d,a=s.recvfrom(4096); s.sendto(b"echo: "+d,a)'
+
+# Terminal 2: send a UDP datagram via SOCKS5
+cargo run -p socks-cli -- udp --proxy 127.0.0.1:1080 127.0.0.1:9000 "hello udp"
+```
+
+### 4. TCP Bind (`bind`)
+
+```bash
+# Terminal 1: request the proxy to bind a listening port
+cargo run -p socks-cli -- bind --proxy 127.0.0.1:1080
+# Output: Proxy listening on 127.0.0.1:<port>
+
+# Terminal 2: connect to the bound port as a remote peer
+nc 127.0.0.1 <port>
+```
+
+## Library Usage
+
+### `socks-client`
+
+```rust
+use socks_client::{Socks5Datagram, Socks5Listener, Socks5Stream, TargetAddr};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+// TCP Connect (implements AsyncRead + AsyncWrite)
+let mut stream = Socks5Stream::connect("127.0.0.1:1080", ("example.com", 80)).await?;
+stream.write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n").await?;
+
+// UDP Associate
+let udp = Socks5Datagram::bind("127.0.0.1:1080").await?;
+udp.send_to(b"hello", ("127.0.0.1", 9000)).await?;
+
+// TCP Bind
+let listener = Socks5Listener::bind("127.0.0.1:1080", TargetAddr::unspecified_v4()).await?;
+println!("Waiting for peer on {}", listener.bound_addr());
+let (mut inbound, peer) = listener.accept().await?;
+```
+
+### `socks-server`
+
+```rust
+use socks_server::Socks5Server;
+
+let server = Socks5Server::bind("127.0.0.1:1080").await?;
+let handle = server.handle(); // call handle.shutdown() for graceful shutdown
+server.serve().await?;
+```
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Troubleshooting
-
-### Common Issues
-
-1. Address already in use
-```bash
-# Change the port number
-cargo run -- --port 1081
-```
-
-2. Permission denied when binding to port < 1024
-```bash
-# Run with sudo (Linux/macOS)
-sudo cargo run -- --port 443
-```
-
-3. Connection issues
-- Check if the server is running
-- Verify the host and port settings
-- Check your firewall settings
-- Enable verbose logging for more detailed information
-```bash
-cargo run -- --verbose
-```
-
-## Security Considerations
-
-- The server currently doesn't implement authentication
+MIT — see [LICENSE](LICENSE) for details.

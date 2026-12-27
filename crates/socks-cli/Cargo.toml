@@ -1,0 +1,19 @@
+[package]
+name = "socks-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "socks"
+path = "src/main.rs"
+
+[dependencies]
+socks-proto.workspace = true
+socks-client.workspace = true
+socks-server.workspace = true
+tokio.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
